@@ -2,12 +2,16 @@ package com.roalt.mobile
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.UserManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -91,7 +95,7 @@ class RoAltAccessibilityService : AccessibilityService() {
                             }
                         }
                         repo.parallelAutoOpenUntil = 0L
-                        Toast.makeText(this, "RoALT: Opening Roblox inside Parallel Space", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "RoALT: Opening Roblox inside Cloner", Toast.LENGTH_SHORT).show()
                         return
                     }
                 }
@@ -105,8 +109,8 @@ class RoAltAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 3. Auto-Rejoin Watcher across ALL visible floating windows
-        if (!repo.rejoinEnabled || now - lastRejoinTimestamp < 7_000L) return
+        // 3. Auto-Rejoin Watcher across ALL visible windows
+        if (!repo.rejoinEnabled || now - lastRejoinTimestamp < 8_000L) return
 
         for ((pkg, root) in visibleWindows) {
             if (containsDisconnectText(root)) {
@@ -173,6 +177,7 @@ class RoAltAccessibilityService : AccessibilityService() {
     }
 
     private fun attemptReconnect(root: AccessibilityNodeInfo, currentPkg: String) {
+        // 1. Always try tapping "Reconnect" inside that exact window first (works for both Main & Work)
         val reconnectNode = findNodeByText(root, "reconnect")
         if (reconnectNode != null && clickNodeOrParent(reconnectNode)) {
             Toast.makeText(this, "RoALT: Tapped Reconnect", Toast.LENGTH_SHORT).show()
@@ -180,7 +185,24 @@ class RoAltAccessibilityService : AccessibilityService() {
         }
 
         val activeSlot = repo.getSlot(repo.activeSlotIndex)
-        if (activeSlot.placeId.isNotBlank() && currentPkg == "com.roblox.client") {
+
+        // 2. If active slot is Work Profile, relaunch inside Work Profile (never fire User 0 deep link)
+        if (activeSlot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
+            val userManager = getSystemService(Context.USER_SERVICE) as UserManager
+            val workUser = userManager.userProfiles.firstOrNull { it != Process.myUserHandle() }
+            if (workUser != null) {
+                val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+                val activities = launcherApps.getActivityList("com.roblox.client", workUser)
+                if (activities.isNotEmpty()) {
+                    launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
+                    Toast.makeText(this, "RoALT: Relaunching Work Profile Roblox", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+        }
+
+        // 3. Only use roblox:// deep link when the main personal client is the target
+        if (activeSlot.packageName == "com.roblox.client" && activeSlot.placeId.isNotBlank() && currentPkg == "com.roblox.client") {
             val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${activeSlot.placeId}")).apply {
                 setPackage("com.roblox.client")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -190,17 +212,6 @@ class RoAltAccessibilityService : AccessibilityService() {
                 Toast.makeText(this, "RoALT: Rejoining Place ${activeSlot.placeId}", Toast.LENGTH_SHORT).show()
                 return
             } catch (_: Exception) { }
-        }
-
-        val launchIntent = packageManager.getLaunchIntentForPackage(activeSlot.packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        if (launchIntent != null) {
-            if (activeSlot.packageName in CLONER_PACKAGES) {
-                repo.parallelAutoOpenUntil = System.currentTimeMillis() + 15_000L
-            }
-            startActivity(launchIntent)
-            Toast.makeText(this, "RoALT: Relaunching ${activeSlot.label}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -231,14 +242,21 @@ class RoAltAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Stagger taps by 250ms per visible floating window so gestures don't cancel each other
         rects.forEachIndexed { idx, rect ->
             handler.postDelayed({
                 val tapX = rect.left + (rect.width() * 0.88f) + Random.nextInt(-10, 11)
                 val tapY = rect.top + (rect.height() * 0.78f) + Random.nextInt(-10, 11)
                 dispatchTap(tapX, tapY)
-            }, idx * 250L)
+            }, idx * 300L)
         }
+    }
+
+    fun wakeSplitHalves() {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.25f) }, 400L)
+        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.75f) }, 900L)
     }
 
     fun runLowGraphicsMacro() {

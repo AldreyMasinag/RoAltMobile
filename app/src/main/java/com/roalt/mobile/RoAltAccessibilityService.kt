@@ -51,6 +51,7 @@ class RoAltAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastRejoinTimestamp = 0L
     private var lastParallelTapTimestamp = 0L
+    private var lastAutoPlayTimestamp = 0L
     private var macroRunning = false
 
     private val antiAfkRunnable = object : Runnable {
@@ -102,14 +103,29 @@ class RoAltAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Trigger queued Low-Graphics Macro on active window
+        // 2. Auto-click green "Play" button if visible on a Roblox experience page
+        if (now < repo.workAutoPlayUntil && now - lastAutoPlayTimestamp > 2_000L) {
+            for ((pkg, root) in visibleWindows) {
+                if (pkg == "com.roblox.client") {
+                    val playNode = findExactTextNode(root, "Play")
+                    if (playNode != null && clickNodeOrParent(playNode)) {
+                        lastAutoPlayTimestamp = now
+                        repo.workAutoPlayUntil = 0L
+                        Toast.makeText(this, "RoALT: Tapped Play", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                }
+            }
+        }
+
+        // 3. Trigger queued Low-Graphics Macro on active window
         if (repo.pendingLowGraphicsMacro && !macroRunning) {
             repo.pendingLowGraphicsMacro = false
             runLowGraphicsMacro()
             return
         }
 
-        // 3. Auto-Rejoin Watcher across ALL visible windows
+        // 4. Auto-Rejoin Watcher across ALL visible windows
         if (!repo.rejoinEnabled || now - lastRejoinTimestamp < 8_000L) return
 
         for ((pkg, root) in visibleWindows) {
@@ -177,41 +193,33 @@ class RoAltAccessibilityService : AccessibilityService() {
     }
 
     private fun attemptReconnect(root: AccessibilityNodeInfo, currentPkg: String) {
-        // 1. Always try tapping "Reconnect" inside that exact window first (works for both Main & Work)
         val reconnectNode = findNodeByText(root, "reconnect")
         if (reconnectNode != null && clickNodeOrParent(reconnectNode)) {
             Toast.makeText(this, "RoALT: Tapped Reconnect", Toast.LENGTH_SHORT).show()
             return
         }
 
-        val activeSlot = repo.getSlot(repo.activeSlotIndex)
-
-        // 2. If active slot is Work Profile, relaunch inside Work Profile (never fire User 0 deep link)
-        if (activeSlot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
-            val userManager = getSystemService(Context.USER_SERVICE) as UserManager
-            val workUser = userManager.userProfiles.firstOrNull { it != Process.myUserHandle() }
-            if (workUser != null) {
-                val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-                val activities = launcherApps.getActivityList("com.roblox.client", workUser)
-                if (activities.isNotEmpty()) {
-                    launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
-                    Toast.makeText(this, "RoALT: Relaunching Work Profile Roblox", Toast.LENGTH_SHORT).show()
-                    return
-                }
-            }
-        }
-
-        // 3. Only use roblox:// deep link when the main personal client is the target
-        if (activeSlot.packageName == "com.roblox.client" && activeSlot.placeId.isNotBlank() && currentPkg == "com.roblox.client") {
-            val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${activeSlot.placeId}")).apply {
+        val slot1 = repo.getSlot(0)
+        if (slot1.placeId.isNotBlank() && currentPkg == "com.roblox.client") {
+            val deepLink = Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${slot1.placeId}")).apply {
                 setPackage("com.roblox.client")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
                 startActivity(deepLink)
-                Toast.makeText(this, "RoALT: Rejoining Place ${activeSlot.placeId}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "RoALT: Rejoining Place ${slot1.placeId}", Toast.LENGTH_SHORT).show()
                 return
             } catch (_: Exception) { }
+        }
+
+        val userManager = getSystemService(Context.USER_SERVICE) as UserManager
+        val workUser = userManager.userProfiles.firstOrNull { it != Process.myUserHandle() }
+        if (workUser != null) {
+            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val activities = launcherApps.getActivityList("com.roblox.client", workUser)
+            if (activities.isNotEmpty()) {
+                launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
+            }
         }
     }
 
@@ -255,8 +263,8 @@ class RoAltAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
-        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.25f) }, 400L)
-        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.75f) }, 900L)
+        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.25f) }, 500L)
+        handler.postDelayed({ dispatchTap(w * 0.5f, h * 0.75f) }, 1100L)
     }
 
     fun runLowGraphicsMacro() {
@@ -341,7 +349,7 @@ class RoAltAccessibilityService : AccessibilityService() {
 
     private fun findExactTextNode(node: AccessibilityNodeInfo?, exact: String): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.text?.toString()?.trim() == exact) return node
+        if (node.text?.toString()?.trim().equals(exact, ignoreCase = true)) return node
         for (i in 0 until node.childCount) {
             val found = findExactTextNode(node.getChild(i), exact)
             if (found != null) return found

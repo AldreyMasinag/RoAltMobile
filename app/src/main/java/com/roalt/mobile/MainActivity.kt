@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(root)
 
         val title = TextView(this).apply {
-            text = "RoALT Mobile — Split & Multi-Window"
+            text = "RoALT Mobile — Direct Game & Split"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
         }
@@ -102,16 +102,17 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { handleBuiltInWorkClone() }
         }
         val assignMainWorkBtn = Button(this).apply {
-            text = "Set Slot 1 = Main Roblox & Slot 2 = Work Clone"
+            text = "Reset Slot 1 = Main Roblox & Slot 2 = Work Clone"
             setOnClickListener {
-                val s1 = repo.getSlot(0).copy(packageName = "com.roblox.client")
-                val s2 = repo.getSlot(1).copy(packageName = SlotRepository.WORK_PROFILE_ROBLOX)
+                val place1 = repo.getSlot(0).placeId
+                val s1 = repo.getSlot(0).copy(packageName = "com.roblox.client", placeId = place1)
+                val s2 = repo.getSlot(1).copy(packageName = SlotRepository.WORK_PROFILE_ROBLOX, placeId = place1)
                 repo.saveSlot(s1)
                 repo.saveSlot(s2)
                 renderSlots()
                 Toast.makeText(
                     this@MainActivity,
-                    "Assigned Slot 1 (Main) and Slot 2 (Work Profile Clone)",
+                    "Slot 1 = Main Roblox, Slot 2 = Work Profile Clone",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -139,7 +140,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val floatingSwitch = MaterialSwitch(this).apply {
-            text = "Open Slot 2+ in Split / Adjacent Window"
+            text = "Split-Screen / Adjacent Window Mode"
             isChecked = repo.floatingModeEnabled
             setOnCheckedChangeListener { _, checked -> repo.floatingModeEnabled = checked }
         }
@@ -157,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val batchLabel = TextView(this).apply {
-            text = "Multi-Client Batch Launch (Waits 9s for Client 1 to Load):"
+            text = "Multi-Client Batch Launch:"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 16, 0, 8)
@@ -206,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(controlsCard)
 
         val slotsHeader = TextView(this).apply {
-            text = "Client Slots (Each Slot Must Use a Different Container)"
+            text = "Client Slots (Enter Place ID in Configure to Join Game)"
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 24, 0, 12)
@@ -238,10 +239,10 @@ class MainActivity : AppCompatActivity() {
             if (hasRoblox) {
                 "Work Profile Clone: ACTIVE & READY"
             } else {
-                "Work Profile Clone: CREATED — Install Roblox inside Work Profile"
+                "Work Profile Clone: CREATED — Roblox missing inside Work Profile"
             }
         } else {
-            "Work Profile Clone: NOT DETECTED"
+            "Work Profile Clone: NOT FOUND — Run ADB setup or use XClone"
         }
         renderSlots()
     }
@@ -255,25 +256,18 @@ class MainActivity : AppCompatActivity() {
     private fun handleBuiltInWorkClone() {
         val workUser = getWorkProfileHandle()
         if (workUser == null) {
-            val admin = ComponentName(this, RoAltDeviceAdminReceiver::class.java)
-            val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
-                putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
-            }
-            try {
-                startActivity(intent)
-            } catch (_: Exception) {
-                Toast.makeText(
-                    this,
-                    "Work Profile blocked by ROM. Use ADB or System Cloner below.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            Toast.makeText(
+                this,
+                "Work Profile not found. Create it via ADB or use Infinix XClone below.",
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
 
         val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
         val robloxActivities = launcherApps.getActivityList("com.roblox.client", workUser)
         if (robloxActivities.isNotEmpty()) {
+            repo.workAutoPlayUntil = System.currentTimeMillis() + 20_000L
             launcherApps.startMainActivity(robloxActivities[0].componentName, workUser, null, null)
             return
         }
@@ -312,27 +306,29 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchBatchClients(count: Int) {
         val slots = repo.getAllSlots().take(count)
+
+        // Launch Slot 2 (Work Profile / Cloner) FIRST so Slot 1 (Main Roblox with Place ID)
+        // can snap adjacent to it with FLAG_ACTIVITY_LAUNCH_ADJACENT
+        val ordered = if (slots.size >= 2 && slots[0].packageName == "com.roblox.client") {
+            listOf(slots[1], slots[0]) + slots.drop(2)
+        } else {
+            slots
+        }
+
         Toast.makeText(
             this,
-            "Opening Client #1 first (9s to load), then snapping Client #2 into split...",
+            "Opening ${ordered[0].label} first, then snapping${ordered.getOrNull(1)?.label ?: ""} beside it...",
             Toast.LENGTH_LONG
         ).show()
 
         lifecycleScope.launch {
-            slots.forEachIndexed { idx, slot ->
+            ordered.forEachIndexed { stepIdx, slot ->
                 repo.activeSlotIndex = slot.index
                 renderSlots()
-                // First slot opens normally without duplicate task flags; slots 2+ open adjacent
-                launchClientSlot(slot, openAdjacent = (idx > 0 && repo.floatingModeEnabled), slotIdx = idx, totalCount = count)
-
-                if (idx == 0) {
-                    // Wait 9 seconds so Client #1 finishes loading before splitting screen
-                    delay(9000L)
-                } else {
-                    delay(4500L)
-                }
+                val shouldSplit = (stepIdx > 0 && repo.floatingModeEnabled)
+                launchClientSlot(slot, openAdjacent = shouldSplit, slotIdx = slot.index, totalCount = count)
+                delay(5000L)
             }
-            // Tap both split halves once so XOS resumes both windows
             RoAltAccessibilityService.instance?.wakeSplitHalves()
         }
     }
@@ -366,37 +362,50 @@ class MainActivity : AppCompatActivity() {
         slotIdx: Int = slot.index,
         totalCount: Int = 2
     ) {
+        // 1. Built-In Work Profile Clone
         if (slot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
             val workUser = getWorkProfileHandle()
             if (workUser == null) {
-                Toast.makeText(this, "Work Profile not found!", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    this,
+                    "Work Profile not found! Recreate it via ADB or tap Configure to pick XClone/Parallel Space.",
+                    Toast.LENGTH_LONG
+                ).show()
                 return
             }
             val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
             val activities = launcherApps.getActivityList("com.roblox.client", workUser)
             if (activities.isEmpty()) {
-                handleBuiltInWorkClone()
+                Toast.makeText(this, "Roblox is not installed inside the Work Profile.", Toast.LENGTH_LONG).show()
                 return
             }
-            val bounds = if (openAdjacent) computeFloatingBounds(slotIdx, totalCount) else null
-            val opts = if (bounds != null) ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle() else null
+            repo.workAutoPlayUntil = System.currentTimeMillis() + 20_000L
             try {
-                launcherApps.startMainActivity(activities[0].componentName, workUser, bounds, opts)
-            } catch (_: Exception) {
                 launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Failed to start Work Roblox: ${e.message}", Toast.LENGTH_LONG).show()
             }
             return
         }
 
+        // 2. External Cloner (Parallel Space, Multi Parallel, etc.)
         val isCloner = slot.packageName in RoAltAccessibilityService.CLONER_PACKAGES ||
             slot.packageName != "com.roblox.client"
 
         if (isCloner) {
             repo.parallelAutoOpenUntil = System.currentTimeMillis() + 15_000L
+            repo.workAutoPlayUntil = System.currentTimeMillis() + 25_000L
         }
 
-        // Always launch main launcher intent first so Roblox doesn't spawn duplicate protocol tasks
-        val intent = packageManager.getLaunchIntentForPackage(slot.packageName)
+        // 3. Official Roblox (com.roblox.client) -> Use roblox://placeId= deep link so it joins the game directly
+        val intent: Intent? = if (slot.packageName == "com.roblox.client" && slot.placeId.isNotBlank()) {
+            Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${slot.placeId}")).apply {
+                setPackage("com.roblox.client")
+            }
+        } else {
+            packageManager.getLaunchIntentForPackage(slot.packageName)
+        }
+
         if (intent == null) {
             Toast.makeText(
                 this,
@@ -406,7 +415,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        // Do NOT use FLAG_ACTIVITY_MULTIPLE_TASK (prevents duplicate Roblox tab)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
         if (openAdjacent) {
             intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
@@ -456,7 +466,7 @@ class MainActivity : AppCompatActivity() {
             val details = TextView(this).apply {
                 text = buildString {
                     append("Account: ${slot.username}")
-                    if (slot.userId > 0) append(" (ID: ${slot.userId} | Robux: ${slot.robux})")
+                    if (slot.userId > 0) append(" (ID: ${slot.userId} | Robux:${slot.robux})")
                     append("\nContainer: $containerLabel")
                     append("\nPlace ID: ${slot.placeId.ifBlank { "Not set (opens lobby)" }}")
                 }
@@ -520,7 +530,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val options = mutableListOf(
                     "Official Roblox (Main)" to "com.roblox.client",
-                    "Built-In Work Profile Clone (User 11)" to SlotRepository.WORK_PROFILE_ROBLOX
+                    "Built-In Work Profile Clone" to SlotRepository.WORK_PROFILE_ROBLOX
                 )
                 val externalCloners = listOf(
                     "Parallel Space" to "com.lbe.parallel.intl",

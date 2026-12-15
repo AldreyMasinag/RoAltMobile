@@ -102,4 +102,8 @@ class SlotRepository(context: Context) {
     var parallelAutoOpenUntil: Long
         get() = prefs.getLong("parallel_auto_open_until", 0L)
         set(value) = prefs.edit().putLong("parallel_auto_open_until", value).apply()
+
+    var workAutoPlayUntil: Long
+        get() = prefs.getLong("work_auto_play_until", 0L)
+        set(value) = prefs.edit().putLong("work_auto_play_until", value).apply()
 }

@@ -1,11 +1,18 @@
 package com.roalt.mobile
 
 import android.app.ActivityOptions
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.LauncherApps
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Process
+import android.os.UserHandle
+import android.os.UserManager
 import android.provider.Settings
 import android.text.InputType
 import android.widget.*
@@ -27,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var repo: SlotRepository
     private val httpClient = OkHttpClient()
     private lateinit var serviceStatusText: TextView
+    private lateinit var clonerStatusText: TextView
     private lateinit var slotsContainer: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,13 +49,13 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(root)
 
         val title = TextView(this).apply {
-            text = "RoALT Mobile — Multi-Window Edition"
+            text = "RoALT Mobile — Built-In Cloner Edition"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
         }
         serviceStatusText = TextView(this).apply {
             textSize = 14f
-            setPadding(0, 8, 0, 20)
+            setPadding(0, 8, 0, 16)
         }
         root.addView(title)
         root.addView(serviceStatusText)
@@ -71,6 +79,40 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(enableServiceBtn)
         root.addView(devOptionsBtn)
+
+        // Built-In Cloner Card (No Extra App Needed)
+        val clonerCard = MaterialCardView(this).apply {
+            radius = 24f
+            cardElevation = 4f
+            useCompatPadding = true
+        }
+        val clonerLayout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 24)
+        }
+        val clonerTitle = TextView(this).apply {
+            text = "Built-In App Cloner (No Play Store Cloner Needed)"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+        }
+        clonerStatusText = TextView(this).apply {
+            textSize = 13f
+            setPadding(0, 6, 0, 12)
+        }
+        val createWorkCloneBtn = Button(this).apply {
+            text = "Create / Open Built-In Work Profile Clone"
+            setOnClickListener { handleBuiltInWorkClone() }
+        }
+        val systemClonerBtn = Button(this).apply {
+            text = "Open System Cloner (Infinix XClone / Dual Apps)"
+            setOnClickListener { openSystemCloner() }
+        }
+        clonerLayout.addView(clonerTitle)
+        clonerLayout.addView(clonerStatusText)
+        clonerLayout.addView(createWorkCloneBtn)
+        clonerLayout.addView(systemClonerBtn)
+        clonerCard.addView(clonerLayout)
+        root.addView(clonerCard)
 
         // Automation & Floating Controls Card
         val controlsCard = MaterialCardView(this).apply {
@@ -101,7 +143,6 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked -> repo.antiAfkEnabled = checked }
         }
 
-        // Batch Launch Row: 2, 3, or All 4
         val batchLabel = TextView(this).apply {
             text = "Multi-Client Batch Launch:"
             textSize = 14f
@@ -153,7 +194,7 @@ class MainActivity : AppCompatActivity() {
 
         // 4 Client Slots Section
         val slotsHeader = TextView(this).apply {
-            text = "Client Slots (Tap Configure to Pick Installed Cloner)"
+            text = "Client Slots (4 Accounts)"
             textSize = 17f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 24, 0, 12)
@@ -173,11 +214,89 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         val running = RoAltAccessibilityService.instance != null
         serviceStatusText.text = if (running) {
-            "Watcher Status: ACTIVE (Auto-Opening Roblox & Watching All Windows)"
+            "Watcher Status: ACTIVE (Monitoring All Floating Windows)"
         } else {
             "Watcher Status: OFF — Tap Button 1 above to enable Accessibility Service"
         }
+
+        val workUser = getWorkProfileHandle()
+        clonerStatusText.text = if (workUser != null) {
+            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val hasRoblox = launcherApps.getActivityList("com.roblox.client", workUser).isNotEmpty()
+            if (hasRoblox) {
+                "Work Profile Clone: ACTIVE & READY (Roblox cloned in Client #2)"
+            } else {
+                "Work Profile Clone: CREATED — Tap button below to install Roblox inside Work Profile"
+            }
+        } else {
+            "Work Profile Clone: NOT CREATED — Tap button below to clone Roblox natively"
+        }
         renderSlots()
+    }
+
+    private fun getWorkProfileHandle(): UserHandle? {
+        val userManager = getSystemService(Context.USER_SERVICE) as UserManager
+        val me = Process.myUserHandle()
+        return userManager.userProfiles.firstOrNull { it != me }
+    }
+
+    private fun handleBuiltInWorkClone() {
+        val workUser = getWorkProfileHandle()
+        if (workUser == null) {
+            val admin = ComponentName(this, RoAltDeviceAdminReceiver::class.java)
+            val intent = Intent(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE).apply {
+                putExtra(DevicePolicyManager.EXTRA_PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME, admin)
+            }
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this,
+                    "Work Profile provisioning blocked by ROM. Use System Cloner (XClone) below.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
+
+        val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+        val robloxActivities = launcherApps.getActivityList("com.roblox.client", workUser)
+        if (robloxActivities.isNotEmpty()) {
+            launcherApps.startMainActivity(robloxActivities[0].componentName, workUser, null, null)
+            return
+        }
+
+        val storeActivities = launcherApps.getActivityList("com.android.vending", workUser)
+        if (storeActivities.isNotEmpty()) {
+            Toast.makeText(this, "Install Roblox inside the Work Profile Play Store!", Toast.LENGTH_LONG).show()
+            launcherApps.startMainActivity(storeActivities[0].componentName, workUser, null, null)
+        } else {
+            Toast.makeText(
+                this,
+                "Open the 'Work' tab in your phone's app drawer to install Roblox.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun openSystemCloner() {
+        val systemPackages = listOf(
+            "com.transsion.xclone",
+            "com.samsung.android.da.daagent"
+        )
+        for (pkg in systemPackages) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                startActivity(intent)
+                return
+            }
+        }
+        try {
+            startActivity(Intent("android.settings.USER_SETTINGS"))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+            Toast.makeText(this, "Search 'XClone', 'Dual', or 'Multiple users' in Settings", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun launchBatchClients(count: Int) {
@@ -189,7 +308,6 @@ class MainActivity : AppCompatActivity() {
                 repo.activeSlotIndex = slot.index
                 renderSlots()
                 launchClientSlot(slot, count)
-                // Give Parallel Space 3.5 seconds to open and auto-click Roblox before launching next
                 delay(3500L)
             }
         }
@@ -202,14 +320,12 @@ class MainActivity : AppCompatActivity() {
         val pad = 16
 
         return if (totalCount <= 2) {
-            // Side-by-side floating halves
             if (slotIndex % 2 == 0) {
                 Rect(pad, pad * 3, (w / 2) - pad, h - pad * 3)
             } else {
                 Rect((w / 2) + pad, pad * 3, w - pad, h - pad * 3)
             }
         } else {
-            // 2x2 Quadrant Floating Grid for 3 or 4 clients
             val col = slotIndex % 2
             val row = slotIndex / 2
             val left = if (col == 0) pad else (w / 2) + pad
@@ -221,11 +337,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchClientSlot(slot: ClientSlot, totalCount: Int = 2) {
+        // Handle Built-In Work Profile Clone
+        if (slot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
+            val workUser = getWorkProfileHandle()
+            if (workUser == null) {
+                Toast.makeText(this, "Tap 'Create Built-In Work Profile Clone' first!", Toast.LENGTH_LONG).show()
+                return
+            }
+            val launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
+            val activities = launcherApps.getActivityList("com.roblox.client", workUser)
+            if (activities.isEmpty()) {
+                handleBuiltInWorkClone()
+                return
+            }
+            val bounds = if (repo.floatingModeEnabled) computeFloatingBounds(slot.index, totalCount) else null
+            val opts = if (bounds != null) ActivityOptions.makeBasic().setLaunchBounds(bounds).toBundle() else null
+            try {
+                launcherApps.startMainActivity(activities[0].componentName, workUser, bounds, opts)
+            } catch (_: Exception) {
+                launcherApps.startMainActivity(activities[0].componentName, workUser, null, null)
+            }
+            return
+        }
+
         val isCloner = slot.packageName in RoAltAccessibilityService.CLONER_PACKAGES ||
             slot.packageName != "com.roblox.client"
 
         if (isCloner) {
-            // Tell Accessibility Service to watch Parallel Space and tap "Roblox" automatically
             repo.parallelAutoOpenUntil = System.currentTimeMillis() + 15_000L
         }
 
@@ -240,7 +378,7 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) {
             Toast.makeText(
                 this,
-                "App '${slot.packageName}' not installed. Tap Configure -> Pick Installed App.",
+                "App '${slot.packageName}' not installed. Tap Configure -> Pick Container.",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -287,11 +425,17 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, Typeface.BOLD)
             }
 
+            val containerLabel = if (slot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
+                "Built-In Work Profile Clone (Official Roblox)"
+            } else {
+                slot.packageName
+            }
+
             val details = TextView(this).apply {
                 text = buildString {
                     append("Account: ${slot.username}")
                     if (slot.userId > 0) append(" (ID: ${slot.userId} | Robux: ${slot.robux})")
-                    append("\nContainer: ${slot.packageName}")
+                    append("\nContainer: $containerLabel")
                     append("\nPlace ID: ${slot.placeId.ifBlank { "Not set (opens lobby)" }}")
                 }
                 textSize = 13f
@@ -345,36 +489,36 @@ class MainActivity : AppCompatActivity() {
         }
 
         val pkgInput = EditText(this).apply {
-            hint = "Package Name (e.g., com.lbe.parallel.intl)"
+            hint = "Package Name"
             setText(slot.packageName)
         }
 
         val pickPkgBtn = Button(this).apply {
-            text = "Pick Installed Roblox / Cloner App"
+            text = "Pick Built-In Clone or Installed App"
             setOnClickListener {
-                val candidates = listOf(
-                    "Official Roblox" to "com.roblox.client",
+                val options = mutableListOf(
+                    "Official Roblox (Main)" to "com.roblox.client",
+                    "Built-In Work Profile Clone (No App Needed)" to SlotRepository.WORK_PROFILE_ROBLOX
+                )
+                val externalCloners = listOf(
                     "Parallel Space" to "com.lbe.parallel.intl",
                     "Parallel Space (64-bit)" to "com.lbe.parallel.intl.arm64",
                     "Parallel Space Lite" to "com.parallel.space.lite",
                     "Multi Parallel" to "com.excelliance.multiaccounts",
-                    "Dual Space" to "com.ludashi.dualspace",
-                    "Clone App" to "com.cloneapp.parallelspace.dualspace"
+                    "Dual Space" to "com.ludashi.dualspace"
                 )
-                val installed = candidates.filter { (_, pkg) ->
-                    packageManager.getLaunchIntentForPackage(pkg) != null
+                for (item in externalCloners) {
+                    if (packageManager.getLaunchIntentForPackage(item.second) != null) {
+                        options.add(item)
+                    }
                 }
-                if (installed.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "No Roblox or Parallel Space packages detected", Toast.LENGTH_SHORT).show()
-                } else {
-                    val names = installed.map { "${it.first} (${it.second})" }.toTypedArray()
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("Select App Container")
-                        .setItems(names) { _, which ->
-                            pkgInput.setText(installed[which].second)
-                        }
-                        .show()
-                }
+                val names = options.map { it.first }.toTypedArray()
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Select App Container")
+                    .setItems(names) { _, which ->
+                        pkgInput.setText(options[which].second)
+                    }
+                    .show()
             }
         }
 
@@ -396,7 +540,7 @@ class MainActivity : AppCompatActivity() {
                 val updated = slot.copy(
                     label = labelInput.text.toString().ifBlank { "Client #${slot.index + 1}" },
                     placeId = placeInput.text.toString().trim(),
-                    packageName = pkgInput.text.toString().trim().ifBlank { "com.lbe.parallel.intl" },
+                    packageName = pkgInput.text.toString().trim().ifBlank { "com.roblox.client" },
                     cookie = cookieInput.text.toString().trim()
                 )
                 repo.saveSlot(updated)

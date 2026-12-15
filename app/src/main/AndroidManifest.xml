@@ -5,13 +5,13 @@
 
     <queries>
         <package android:name="com.roblox.client" />
+        <package android:name="com.transsion.xclone" />
+        <package android:name="com.samsung.android.da.daagent" />
         <package android:name="com.lbe.parallel.intl" />
         <package android:name="com.lbe.parallel.intl.arm64" />
         <package android:name="com.parallel.space.lite" />
         <package android:name="com.excelliance.multiaccounts" />
         <package android:name="com.ludashi.dualspace" />
-        <package android:name="com.cloneapp.parallelspace.dualspace" />
-        <package android:name="com.polar.apps.dual.multi.accounts" />
     </queries>
 
     <application
@@ -30,6 +30,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".RoAltDeviceAdminReceiver"
+            android:description="@string/app_name"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin_policies" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".RoAltAccessibilityService"

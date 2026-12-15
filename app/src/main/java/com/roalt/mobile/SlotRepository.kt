@@ -18,6 +18,10 @@ data class ClientSlot(
 
 class SlotRepository(context: Context) {
 
+    companion object {
+        const val WORK_PROFILE_ROBLOX = "work_profile:com.roblox.client"
+    }
+
     private val prefs: SharedPreferences = createSecurePrefs(context.applicationContext)
 
     private fun createSecurePrefs(appContext: Context): SharedPreferences {
@@ -41,8 +45,8 @@ class SlotRepository(context: Context) {
     fun getSlot(index: Int): ClientSlot {
         val defaultPkg = when (index) {
             0 -> "com.roblox.client"
-            1 -> "com.lbe.parallel.intl"
-            2 -> "com.parallel.space.lite"
+            1 -> WORK_PROFILE_ROBLOX
+            2 -> "com.lbe.parallel.intl"
             else -> "com.excelliance.multiaccounts"
         }
         return ClientSlot(

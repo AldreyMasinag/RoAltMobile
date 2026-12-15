@@ -8,17 +8,23 @@
         <package android:name="com.lbe.parallel.intl" />
         <package android:name="com.lbe.parallel.intl.arm64" />
         <package android:name="com.parallel.space.lite" />
+        <package android:name="com.excelliance.multiaccounts" />
+        <package android:name="com.ludashi.dualspace" />
+        <package android:name="com.cloneapp.parallelspace.dualspace" />
+        <package android:name="com.polar.apps.dual.multi.accounts" />
     </queries>
 
     <application
         android:allowBackup="false"
         android:label="@string/app_name"
+        android:resizeableActivity="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.RoAltMobile">
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

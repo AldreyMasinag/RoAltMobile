@@ -4,11 +4,13 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import kotlin.random.Random
 
@@ -18,12 +20,17 @@ class RoAltAccessibilityService : AccessibilityService() {
         var instance: RoAltAccessibilityService? = null
             private set
 
-        private val WATCHED_PACKAGES = setOf(
-            "com.roblox.client",
+        val CLONER_PACKAGES = setOf(
             "com.lbe.parallel.intl",
             "com.lbe.parallel.intl.arm64",
-            "com.parallel.space.lite"
+            "com.parallel.space.lite",
+            "com.excelliance.multiaccounts",
+            "com.ludashi.dualspace",
+            "com.cloneapp.parallelspace.dualspace",
+            "com.polar.apps.dual.multi.accounts"
         )
+
+        private val WATCHED_PACKAGES = CLONER_PACKAGES + "com.roblox.client"
 
         private val DISCONNECT_KEYWORDS = listOf(
             "disconnected",
@@ -39,15 +46,13 @@ class RoAltAccessibilityService : AccessibilityService() {
     private lateinit var repo: SlotRepository
     private val handler = Handler(Looper.getMainLooper())
     private var lastRejoinTimestamp = 0L
+    private var lastParallelTapTimestamp = 0L
     private var macroRunning = false
 
     private val antiAfkRunnable = object : Runnable {
         override fun run() {
             if (::repo.isInitialized && repo.antiAfkEnabled) {
-                val activePkg = rootInActiveWindow?.packageName?.toString()
-                if (activePkg != null && activePkg in WATCHED_PACKAGES) {
-                    performAntiAfkTap()
-                }
+                performAntiAfkAcrossVisibleWindows()
             }
             val delayMs = if (::repo.isInitialized) repo.antiAfkIntervalSec * 1000L else 60_000L
             handler.postDelayed(this, delayMs)
@@ -64,24 +69,92 @@ class RoAltAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val root = rootInActiveWindow ?: return
-        val pkg = root.packageName?.toString() ?: return
-        if (pkg !in WATCHED_PACKAGES) return
+        if (!::repo.isInitialized) return
+        val visibleWindows = getWatchedWindows()
+        if (visibleWindows.isEmpty()) return
 
+        val now = System.currentTimeMillis()
+
+        // 1. Auto-click Roblox icon inside Parallel Space / Cloner after launch
+        if (now < repo.parallelAutoOpenUntil && now - lastParallelTapTimestamp > 1_200L) {
+            for ((pkg, root) in visibleWindows) {
+                if (pkg in CLONER_PACKAGES) {
+                    val robloxNode = findRobloxLauncherNode(root)
+                    if (robloxNode != null) {
+                        lastParallelTapTimestamp = now
+                        val clicked = clickNodeOrParent(robloxNode)
+                        if (!clicked) {
+                            val r = Rect()
+                            robloxNode.getBoundsInScreen(r)
+                            if (!r.isEmpty) {
+                                dispatchTap(r.exactCenterX(), r.exactCenterY())
+                            }
+                        }
+                        repo.parallelAutoOpenUntil = 0L
+                        Toast.makeText(this, "RoALT: Opening Roblox inside Parallel Space", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                }
+            }
+        }
+
+        // 2. Trigger queued Low-Graphics Macro on active window
         if (repo.pendingLowGraphicsMacro && !macroRunning) {
             repo.pendingLowGraphicsMacro = false
             runLowGraphicsMacro()
             return
         }
 
-        if (!repo.rejoinEnabled) return
-        val now = System.currentTimeMillis()
-        if (now - lastRejoinTimestamp < 8_000L) return
+        // 3. Auto-Rejoin Watcher across ALL visible floating windows
+        if (!repo.rejoinEnabled || now - lastRejoinTimestamp < 7_000L) return
 
-        if (containsDisconnectText(root)) {
-            lastRejoinTimestamp = now
-            attemptReconnect(root, pkg)
+        for ((pkg, root) in visibleWindows) {
+            if (containsDisconnectText(root)) {
+                lastRejoinTimestamp = now
+                attemptReconnect(root, pkg)
+                break
+            }
         }
+    }
+
+    private fun getWatchedWindows(): List<Pair<String, AccessibilityNodeInfo>> {
+        val list = mutableListOf<Pair<String, AccessibilityNodeInfo>>()
+        val winList: List<AccessibilityWindowInfo> = try {
+            windows ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        for (w in winList) {
+            val root = w.root ?: continue
+            val pkg = root.packageName?.toString() ?: continue
+            if (pkg in WATCHED_PACKAGES) {
+                list.add(pkg to root)
+            }
+        }
+
+        if (list.isEmpty()) {
+            val activeRoot = rootInActiveWindow
+            val pkg = activeRoot?.packageName?.toString()
+            if (activeRoot != null && pkg != null && pkg in WATCHED_PACKAGES) {
+                list.add(pkg to activeRoot)
+            }
+        }
+        return list
+    }
+
+    private fun findRobloxLauncherNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        val t = node.text?.toString()?.trim()?.lowercase() ?: ""
+        val d = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        if ((t == "roblox" || d == "roblox" || (t.contains("roblox") && !t.contains("roalt")))) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findRobloxLauncherNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun containsDisconnectText(node: AccessibilityNodeInfo?): Boolean {
@@ -123,18 +196,49 @@ class RoAltAccessibilityService : AccessibilityService() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         }
         if (launchIntent != null) {
+            if (activeSlot.packageName in CLONER_PACKAGES) {
+                repo.parallelAutoOpenUntil = System.currentTimeMillis() + 15_000L
+            }
             startActivity(launchIntent)
             Toast.makeText(this, "RoALT: Relaunching ${activeSlot.label}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun performAntiAfkTap() {
-        val metrics = resources.displayMetrics
-        val baseX = metrics.widthPixels * 0.88f
-        val baseY = metrics.heightPixels * 0.78f
-        val jitterX = Random.nextInt(-18, 19).toFloat()
-        val jitterY = Random.nextInt(-18, 19).toFloat()
-        dispatchTap(baseX + jitterX, baseY + jitterY)
+    private fun performAntiAfkAcrossVisibleWindows() {
+        val winList: List<AccessibilityWindowInfo> = try {
+            windows ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val rects = mutableListOf<Rect>()
+        for (w in winList) {
+            val pkg = w.root?.packageName?.toString() ?: continue
+            if (pkg in WATCHED_PACKAGES) {
+                val r = Rect()
+                w.getBoundsInScreen(r)
+                if (r.width() > 80 && r.height() > 80) {
+                    rects.add(r)
+                }
+            }
+        }
+
+        if (rects.isEmpty()) {
+            val activePkg = rootInActiveWindow?.packageName?.toString()
+            if (activePkg != null && activePkg in WATCHED_PACKAGES) {
+                val metrics = resources.displayMetrics
+                rects.add(Rect(0, 0, metrics.widthPixels, metrics.heightPixels))
+            }
+        }
+
+        // Stagger taps by 250ms per visible floating window so gestures don't cancel each other
+        rects.forEachIndexed { idx, rect ->
+            handler.postDelayed({
+                val tapX = rect.left + (rect.width() * 0.88f) + Random.nextInt(-10, 11)
+                val tapY = rect.top + (rect.height() * 0.78f) + Random.nextInt(-10, 11)
+                dispatchTap(tapX, tapY)
+            }, idx * 250L)
+        }
     }
 
     fun runLowGraphicsMacro() {
@@ -142,15 +246,22 @@ class RoAltAccessibilityService : AccessibilityService() {
         macroRunning = true
         Toast.makeText(this, "RoALT: Applying Low Graphics in 2s...", Toast.LENGTH_SHORT).show()
 
-        val metrics = resources.displayMetrics
-        val w = metrics.widthPixels.toFloat()
-        val h = metrics.heightPixels.toFloat()
+        val bounds = Rect(0, 0, resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        val activeWin = try {
+            windows?.firstOrNull { it.isFocused }
+        } catch (_: Exception) {
+            null
+        }
+        activeWin?.getBoundsInScreen(bounds)
+
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
 
         handler.postDelayed({
             val root = rootInActiveWindow
             val menuNode = findNodeByContentDesc(root, "roblox") ?: findNodeByContentDesc(root, "menu")
             if (menuNode == null || !clickNodeOrParent(menuNode)) {
-                dispatchTap(w * 0.045f, h * 0.065f)
+                dispatchTap(bounds.left + w * 0.045f, bounds.top + h * 0.065f)
             }
         }, 2000L)
 
@@ -158,7 +269,7 @@ class RoAltAccessibilityService : AccessibilityService() {
             val root = rootInActiveWindow
             val settingsNode = findNodeByText(root, "settings")
             if (settingsNode == null || !clickNodeOrParent(settingsNode)) {
-                dispatchTap(w * 0.28f, h * 0.14f)
+                dispatchTap(bounds.left + w * 0.28f, bounds.top + h * 0.14f)
             }
         }, 3300L)
 

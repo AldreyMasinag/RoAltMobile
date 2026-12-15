@@ -39,7 +39,12 @@ class SlotRepository(context: Context) {
     }
 
     fun getSlot(index: Int): ClientSlot {
-        val defaultPkg = if (index == 0) "com.roblox.client" else "com.lbe.parallel.intl"
+        val defaultPkg = when (index) {
+            0 -> "com.roblox.client"
+            1 -> "com.lbe.parallel.intl"
+            2 -> "com.parallel.space.lite"
+            else -> "com.excelliance.multiaccounts"
+        }
         return ClientSlot(
             index = index,
             label = prefs.getString("slot_${index}_label", "Client #${index + 1}") ?: "Client #${index + 1}",
@@ -70,6 +75,10 @@ class SlotRepository(context: Context) {
         get() = prefs.getInt("active_slot_index", 0)
         set(value) = prefs.edit().putInt("active_slot_index", value.coerceIn(0, 3)).apply()
 
+    var floatingModeEnabled: Boolean
+        get() = prefs.getBoolean("floating_mode_enabled", true)
+        set(value) = prefs.edit().putBoolean("floating_mode_enabled", value).apply()
+
     var rejoinEnabled: Boolean
         get() = prefs.getBoolean("rejoin_enabled", true)
         set(value) = prefs.edit().putBoolean("rejoin_enabled", value).apply()
@@ -85,4 +94,8 @@ class SlotRepository(context: Context) {
     var pendingLowGraphicsMacro: Boolean
         get() = prefs.getBoolean("pending_low_gfx_macro", false)
         set(value) = prefs.edit().putBoolean("pending_low_gfx_macro", value).apply()
+
+    var parallelAutoOpenUntil: Long
+        get() = prefs.getLong("parallel_auto_open_until", 0L)
+        set(value) = prefs.edit().putLong("parallel_auto_open_until", value).apply()
 }

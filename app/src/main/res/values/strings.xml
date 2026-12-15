@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RoALT Mobile</string>
+    <string name="accessibility_service_label">RoALT Rejoin &amp; Anti-AFK Watcher</string>
+    <string name="accessibility_service_description">Watches Roblox and Parallel Space windows to auto-reconnect disconnected sessions, send anti-AFK taps, and apply low-graphics settings.</string>
+</resources>

@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
         scrollView.addView(root)
 
         val title = TextView(this).apply {
-            text = "RoALT Mobile — Direct Game & Split"
+            text = "RoALT Mobile — Single-Tab Split Edition"
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
         }
@@ -158,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val batchLabel = TextView(this).apply {
-            text = "Multi-Client Batch Launch:"
+            text = "Multi-Client Batch Launch (Locks Both into 1 Split Tab):"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 16, 0, 8)
@@ -207,7 +207,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(controlsCard)
 
         val slotsHeader = TextView(this).apply {
-            text = "Client Slots (Enter Place ID in Configure to Join Game)"
+            text = "Client Slots"
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 24, 0, 12)
@@ -307,8 +307,8 @@ class MainActivity : AppCompatActivity() {
     private fun launchBatchClients(count: Int) {
         val slots = repo.getAllSlots().take(count)
 
-        // Launch Slot 2 (Work Profile / Cloner) FIRST so Slot 1 (Main Roblox with Place ID)
-        // can snap adjacent to it with FLAG_ACTIVITY_LAUNCH_ADJACENT
+        // Launch Slot 2 (Work Profile / Cloner) first, then dock Slot 1's main AppActivity
+        // directly into split-screen WITHOUT roblox:// trampoline so no 2nd fullscreen tab spawns.
         val ordered = if (slots.size >= 2 && slots[0].packageName == "com.roblox.client") {
             listOf(slots[1], slots[0]) + slots.drop(2)
         } else {
@@ -317,8 +317,8 @@ class MainActivity : AppCompatActivity() {
 
         Toast.makeText(
             this,
-            "Opening ${ordered[0].label} first, then snapping${ordered.getOrNull(1)?.label ?: ""} beside it...",
-            Toast.LENGTH_LONG
+            "Docking both clients into split-screen...",
+            Toast.LENGTH_SHORT
         ).show()
 
         lifecycleScope.launch {
@@ -326,10 +326,32 @@ class MainActivity : AppCompatActivity() {
                 repo.activeSlotIndex = slot.index
                 renderSlots()
                 val shouldSplit = (stepIdx > 0 && repo.floatingModeEnabled)
-                launchClientSlot(slot, openAdjacent = shouldSplit, slotIdx = slot.index, totalCount = count)
+                // Pass useDeepLink = false during batch split so singleTask AppActivity docks cleanly
+                launchClientSlot(
+                    slot = slot,
+                    openAdjacent = shouldSplit,
+                    useDeepLink = false,
+                    slotIdx = slot.index,
+                    totalCount = count
+                )
                 delay(5000L)
             }
+
             RoAltAccessibilityService.instance?.wakeSplitHalves()
+
+            // Now that Main Roblox is already docked inside the split pane, send Place ID
+            // WITHOUT FLAG_ACTIVITY_LAUNCH_ADJACENT so onNewIntent joins inside the split pane
+            val mainSlot = slots.firstOrNull { it.packageName == "com.roblox.client" }
+            if (mainSlot != null && mainSlot.placeId.isNotBlank()) {
+                delay(1500L)
+                val joinIntent = Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${mainSlot.placeId}")).apply {
+                    setPackage("com.roblox.client")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    startActivity(joinIntent)
+                } catch (_: Exception) { }
+            }
         }
     }
 
@@ -359,16 +381,16 @@ class MainActivity : AppCompatActivity() {
     private fun launchClientSlot(
         slot: ClientSlot,
         openAdjacent: Boolean = false,
+        useDeepLink: Boolean = true,
         slotIdx: Int = slot.index,
         totalCount: Int = 2
     ) {
-        // 1. Built-In Work Profile Clone
         if (slot.packageName == SlotRepository.WORK_PROFILE_ROBLOX) {
             val workUser = getWorkProfileHandle()
             if (workUser == null) {
                 Toast.makeText(
                     this,
-                    "Work Profile not found! Recreate it via ADB or tap Configure to pick XClone/Parallel Space.",
+                    "Work Profile not found! Recreate it via ADB or pick XClone.",
                     Toast.LENGTH_LONG
                 ).show()
                 return
@@ -388,7 +410,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // 2. External Cloner (Parallel Space, Multi Parallel, etc.)
         val isCloner = slot.packageName in RoAltAccessibilityService.CLONER_PACKAGES ||
             slot.packageName != "com.roblox.client"
 
@@ -397,8 +418,7 @@ class MainActivity : AppCompatActivity() {
             repo.workAutoPlayUntil = System.currentTimeMillis() + 25_000L
         }
 
-        // 3. Official Roblox (com.roblox.client) -> Use roblox://placeId= deep link so it joins the game directly
-        val intent: Intent? = if (slot.packageName == "com.roblox.client" && slot.placeId.isNotBlank()) {
+        val intent: Intent? = if (useDeepLink && slot.packageName == "com.roblox.client" && slot.placeId.isNotBlank()) {
             Intent(Intent.ACTION_VIEW, Uri.parse("roblox://placeId=${slot.placeId}")).apply {
                 setPackage("com.roblox.client")
             }
@@ -415,8 +435,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Do NOT use FLAG_ACTIVITY_MULTIPLE_TASK (prevents duplicate Roblox tab)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
         if (openAdjacent) {
             intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
@@ -466,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             val details = TextView(this).apply {
                 text = buildString {
                     append("Account: ${slot.username}")
-                    if (slot.userId > 0) append(" (ID: ${slot.userId} | Robux:${slot.robux})")
+                    if (slot.userId > 0) append(" (ID: ${slot.userId} | Robux: ${slot.robux})")
                     append("\nContainer: $containerLabel")
                     append("\nPlace ID: ${slot.placeId.ifBlank { "Not set (opens lobby)" }}")
                 }
@@ -483,7 +502,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     repo.activeSlotIndex = slot.index
                     renderSlots()
-                    launchClientSlot(slot, openAdjacent = false)
+                    launchClientSlot(slot, openAdjacent = false, useDeepLink = true)
                 }
             }
 
